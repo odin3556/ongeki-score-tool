@@ -792,7 +792,7 @@ async function loadJson(d){
    ID検索: 中継サーバー（worker/worker.js）からHTMLを受け取り、
    ブックマークレット（bookmarklet/bookmarklet.txt）と同じ形式に直して読み込む。
    ============================================================ */
-let ID_SEARCH_API = ''; // 中継サーバーのURL。空の間はID検索欄を出さない
+let ID_SEARCH_API = 'https://ongeki-id-search.shinon.workers.dev/'; // 中継サーバーのURL。空の間はID検索欄を出さない
 
 function cellText(e){ return e ? String(e.textContent || '').replace(/\s+/g,' ').trim() : ''; }
 function cellNum(s){
