@@ -212,6 +212,13 @@
     <span class="status" id="deviceType" style="margin:0;"></span>
   </div>
 
+  <div class="toolbar" id="idSearch" style="display:none;">
+    <label for="idInput">ongeki-score.net のユーザーID</label>
+    <input type="text" id="idInput" inputmode="numeric" maxlength="7" placeholder="例: 1234" style="width:110px;">
+    <button id="idSearchBtn" type="button">IDで読み込む</button>
+    <span style="flex-basis:100%;font-size:11px;">自分のIDを入力してください。入力すると、そのIDの公開データを取得することに同意したものとします。<a href="https://ongeki-score.net/data-policy" target="_blank" rel="noopener noreferrer">データの二次利用ポリシー</a><br>非公式ツールOngekiScoreLog(ongeki-score.net)の情報を元に集計したデータです。公式のデータとは一致しない場合があります。</span>
+  </div>
+
   <div class="drop" id="drop">
     JSONファイルをここにドロップ、または上の「スコアデータを読込」から選択<br>
     <span style="font-size:11px;">ongeki-score.net で取得したJSON（<code>*_ongeki_log.json</code>）に対応。新曲枠・ベスト枠・プラチナスコア枠を自動で振り分けます</span>
@@ -719,7 +726,7 @@ function buildFromOngeki(d){
   return { frames, allSongs, profile, officialRating };
 }
 
-// 読み込みはファイル（選択 / ドロップ）とサンプルだけ。JSON文字列の直接貼り付けは扱わない。
+// 読み込みはファイル（選択 / ドロップ）・ID検索・サンプル。JSON文字列の直接貼り付けは扱わない。
 function readJsonFile(file){
   if(!file) return;
   if(!/\.(json|txt)$/i.test(file.name) && file.type && !/json|text/i.test(file.type)){
@@ -780,6 +787,107 @@ async function loadJson(d){
   render();
   persistSessionData();
 }
+
+/* ============================================================
+   ID検索: 中継サーバー（worker/worker.js）からHTMLを受け取り、
+   ブックマークレット（bookmarklet/bookmarklet.txt）と同じ形式に直して読み込む。
+   ============================================================ */
+let ID_SEARCH_API = ''; // 中継サーバーのURL。空の間はID検索欄を出さない
+
+function cellText(e){ return e ? String(e.textContent || '').replace(/\s+/g,' ').trim() : ''; }
+function cellNum(s){
+  const v = String(s ?? '').replace(/[^0-9.\-]/g,'');
+  if(v === '' || v === '-' || v === '.') return null;
+  const n = Number(v);
+  return isNaN(n) ? null : n;
+}
+function musicRef(a){
+  const m = a && /\/music\/(\d+)\/(\w+)/.exec(a.getAttribute('href') || '');
+  return m ? { musicId: Number(m[1]), diff: m[2] } : { musicId: null, diff: null };
+}
+function parseRatingPage(doc){
+  const out = { 統計: [], 新曲枠: [], ベスト枠: [], プラチナスコア枠: [] };
+  const tables = doc.querySelectorAll('table');
+  if(!tables.length) return out;
+  Array.from(tables[0].rows).slice(1).forEach(tr=>{
+    const c = tr.cells;
+    if(c.length < 7) return;
+    out.統計.push({ 枠: cellText(c[0]), 平均値: cellNum(cellText(c[1])), 対象曲数: cellNum(cellText(c[2])), Max: cellNum(cellText(c[3])), Min: cellNum(cellText(c[4])), 合計レート値: cellNum(cellText(c[5])), レート寄与値: cellNum(cellText(c[6])) });
+  });
+  // 表の直前の見出し（h3）で枠を判別する
+  let heading = '';
+  doc.querySelectorAll('h3, table').forEach(el=>{
+    if(el.tagName === 'H3'){ heading = cellText(el); return; }
+    if(el === tables[0] || !TAB_KEYS.includes(heading)) return;
+    const plat = heading === 'プラチナスコア枠';
+    Array.from(el.rows).forEach(tr=>{
+      const c = tr.cells;
+      if(c.length < 7) return;
+      const a = c[1].querySelector('a');
+      if(!a) return;
+      const ref = musicRef(a);
+      const rec = { 順位: cellNum(cellText(c[0])), 曲名: cellText(a), musicId: ref.musicId, diff: ref.diff, Dif: cellText(c[2]), 定数: cellNum(cellText(c[3])), 定数推定: !!c[3].querySelector('.estimated-rating'), レート値: cellNum(cellText(c[6])), レート推定: !!c[6].querySelector('.estimated-rating') };
+      if(plat){ rec.プラチナスコア = cellNum(cellText(c[4])); rec['☆'] = cellNum(cellText(c[5])); }
+      else{ rec.スコア = cellNum(cellText(c[4])); rec.ランプ = cellText(c[5]); }
+      out[heading].push(rec);
+    });
+  });
+  return out;
+}
+function parseAllSongs(doc){
+  let table = null, max = 0;
+  doc.querySelectorAll('table').forEach(t=>{ if(t.rows.length > max){ max = t.rows.length; table = t; } });
+  if(!table) return [];
+  const out = [];
+  Array.from(table.rows).forEach(tr=>{
+    const td = tr.querySelector('td.sort_title');
+    if(!td) return;
+    const a = td.querySelector('a'), ref = musicRef(a);
+    const key = c=>{ const d = tr.querySelector('td.' + c); return d ? cellNum(cellText(d.querySelector('span.sort-key') || d)) : null; };
+    const raw = c=>{ const d = tr.querySelector('td.' + c); return d ? cellText(d) : null; };
+    const rate = tr.querySelector('td.sort_rate');
+    out.push({ 曲名: cellText(a || td), musicId: ref.musicId, diff: ref.diff, 難易度: raw('sort_raw_difficulty'), 定数: cellNum(cellText(tr.querySelector('td.sort_lv'))), スコア: key('sort_ts'), 次ランクまで: key('sort_nts'), ランク: raw('sort_raw_technical_rank'), ランプ: raw('sort_raw_lamp'), バトルランク: raw('sort_raw_battle_rank'), レート値: rate ? cellNum(cellText(rate)) : null, 更新日: raw('sort_update') });
+  });
+  return out;
+}
+function parseProfile(doc){
+  const out = {}, table = doc.querySelector('table');
+  if(table) Array.from(table.rows).forEach(tr=>{ if(tr.cells.length >= 2) out[cellText(tr.cells[0])] = cellText(tr.cells[1]); });
+  return out;
+}
+function buildExport(userId, pages){
+  const parse = h => new DOMParser().parseFromString(h, 'text/html');
+  const rating = parse(pages.rating), technical = parse(pages.technical);
+  return { 取得元: 'ongeki-score.net', userId, 取得日時: new Date().toISOString(), プロフィール: parseProfile(technical), ...parseRatingPage(rating), 全譜面: parseAllSongs(technical) };
+}
+const ID_SEARCH_ERRORS = {
+  id: 'IDは数字で入力してください。',
+  unavailable: 'このIDのページを取得できませんでした。IDと、非公開（プライベートモード）になっていないかを確認してください。',
+  busy: '混み合っています。少し待ってからもう一度お試しください。',
+};
+async function searchById(){
+  const input = document.getElementById('idInput'), btn = document.getElementById('idSearchBtn');
+  const id = input.value.trim();
+  const warn = msg=>{ loadStatus.textContent = msg; loadStatus.className = 'status warn'; };
+  if(!/^[1-9]\d{0,6}$/.test(id)){ warn(ID_SEARCH_ERRORS.id); return; }
+  btn.disabled = true;
+  loadStatus.textContent = '取得中…（サーバーに負荷をかけないよう、数秒かかります）';
+  loadStatus.className = 'status';
+  try{
+    const res = await fetch(`${ID_SEARCH_API}?id=${id}`);
+    const body = await res.json();
+    if(!res.ok){ warn(ID_SEARCH_ERRORS[body.error] || `取得に失敗しました（${body.error || res.status}）。`); return; }
+    await loadJson(buildExport(Number(id), body));
+  }catch(e){
+    warn('取得に失敗しました。時間をおいてもう一度お試しください。');
+  }finally{ btn.disabled = false; }
+}
+function initIdSearch(){
+  document.getElementById('idSearch').style.display = ID_SEARCH_API ? '' : 'none';
+}
+document.getElementById('idSearchBtn').addEventListener('click', searchById);
+document.getElementById('idInput').addEventListener('keydown', e=>{ if(e.key === 'Enter') searchById(); });
+initIdSearch();
 
 function loadSample(){
   const sample = {
@@ -1116,6 +1224,14 @@ window.addEventListener('resize', updateDeviceBadge);
 /* ============================================================
    画像保存（表を複製し、評価列・削除列を落として幅に合わせて縮小）
    ============================================================ */
+// 画像に必ず入れる出典（ongeki-score.net のデータ二次利用ポリシー）
+function sourceNote(){
+  const note = document.createElement('div');
+  note.style.cssText = 'font-size:11px;color:#5f6673;margin-top:8px;max-width:420px;line-height:1.5;';
+  note.textContent = '非公式ツールOngekiScoreLog(ongeki-score.net)の情報を元に集計したデータです。公式のデータとは一致しない場合があります。';
+  return note;
+}
+
 async function captureFitted(){
   const area = document.getElementById('captureArea');
   const srcTable = area.querySelector('table');
@@ -1152,6 +1268,7 @@ async function captureFitted(){
   tableClone.style.transform = 'none';
   tableClone.style.minWidth = '0';
   wrap.appendChild(tableClone);
+  wrap.appendChild(sourceNote());
   document.body.appendChild(wrap);
 
   const naturalWidth = wrap.scrollWidth;
@@ -1762,6 +1879,7 @@ async function captureTables(sections){
     wrap.appendChild(head);
     wrap.appendChild(pruneTableForImage(sec.table, sec.keep));
   });
+  wrap.appendChild(sourceNote());
   document.body.appendChild(wrap);
   const w = wrap.scrollWidth, h = wrap.scrollHeight;
   try{

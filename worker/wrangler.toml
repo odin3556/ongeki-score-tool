@@ -1,0 +1,20 @@
+name = "ongeki-id-search"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# CONTACT_URL（運営者が非公開メッセージを送れる X や Discord などのリンク）は、
+# リポジトリに載せないよう Cloudflare の画面でシークレットとして設定する。未設定だと取得しない
+[vars]
+# ツールを置くURLのオリジン（例: https://ユーザー名.github.io）。カンマ区切りで複数可
+ALLOWED_ORIGINS = "https://odin3556.github.io"
+
+[durable_objects]
+bindings = [{ name = "GATE", class_name = "Gate" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Gate"]
+
+# 利用者のデータをログに残さない
+[observability]
+enabled = false
